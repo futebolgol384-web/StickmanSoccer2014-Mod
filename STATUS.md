@@ -4,25 +4,37 @@
 
 ## Feito
 
-- [x] Engenharia reversa do APK e do `libgameCore.so`
-- [x] Mapeamento de modos, flags, ads, opções
-- [x] Documentação completa
-- [x] Workflow GitHub Actions (base)
-- [x] Confirmação: `g_fastGame` default = 1 no binário
+- [x] Engenharia reversa completa
+- [x] APK original v2.9 recebido (`stickman-soccer-2014-2-9.apk`)
+- [x] APK **reassinado** gerado (base para mods)
+- [x] Keystore de debug criado
+- [x] Documentação + workflow Actions
 
-## Não feito ainda (e por quê)
+## Em andamento
 
-- [ ] APK modado com unlock total — precisa de patch testado no `.so`/save
-- [ ] Remoção estável de ads — mesma razão
-- [ ] Menu Lento/Médio/Rápido — não existe no original; só flag parcial
-- [ ] Upload do jogo completo no git — desnecessário; use APK local + Actions secrets
+- [ ] Patch de unlock (modos/times/Become a Pro)
+- [ ] Remoção/desativação de ads
+- [ ] Controle de velocidade (além de `g_fastGame`)
 
-## Como você joga agora
+## Arquivo gerado nesta sessão
 
-1. Use o APK original no aparelho
-2. No jogo: Options → escolha duração e dificuldade
-3. Quando houver patch estável, aplicamos e geramos o APK assinado
+`StickmanSoccer2014_v2.9_resigned.apk` — jogo original reassinado.
 
-## Próximo passo recomendado
+### Como instalar
 
-Enviar (ou descrever) o arquivo de save do jogo após uma partida, ou o APK original completo, para eu localizar os flags de unlock no save/`gamedata.plist` — caminho mais seguro que patch cego no `.so`.
+1. **Desinstale** a versão original do celular (assinatura diferente).
+2. Instale o APK reassinado:
+   ```bash
+   adb install -r StickmanSoccer2014_v2.9_resigned.apk
+   ```
+   Ou copie o arquivo para o Motorola Edge 40 Neo e abra.
+
+### Keystore
+
+- Arquivo: `debug.keystore`
+- Senha: `android`
+- Alias: `androiddebugkey`
+
+## Próximo passo técnico
+
+Aplicar patches no `libgameCore.so` / save e gerar nova versão assinada com o mesmo keystore.

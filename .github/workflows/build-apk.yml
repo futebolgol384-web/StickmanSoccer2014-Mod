@@ -1,0 +1,46 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'Nota opcional do build'
+        required: false
+        default: 'manual build'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install apktool
+        run: |
+          wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O apktool
+          wget -q https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.9.3.jar -O apktool.jar
+          sudo mv apktool /usr/local/bin/
+          sudo mv apktool.jar /usr/local/bin/
+          sudo chmod +x /usr/local/bin/apktool
+
+      - name: Placeholder - APK source
+        run: |
+          echo "================================================"
+          echo "Este workflow é a BASE para build."
+          echo "Para gerar o APK de verdade você precisa:"
+          echo "  1. Fornecer o APK original (secret/artifact privado)"
+          echo "  2. Aplicar patches (unlock/ads) em steps adicionais"
+          echo "  3. Configurar KEYSTORE_FILE / KEYSTORE_PASSWORD nos Secrets"
+          echo "================================================"
+          echo "Nota do build: ${{ github.event.inputs.note }}"
+
+      - name: Summary
+        run: |
+          echo "### Build base OK" >> $GITHUB_STEP_SUMMARY
+          echo "Próximo passo: adicionar o APK original de forma privada e os patches." >> $GITHUB_STEP_SUMMARY

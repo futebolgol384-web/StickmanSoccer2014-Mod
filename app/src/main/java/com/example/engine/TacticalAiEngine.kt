@@ -122,7 +122,9 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                     markTarget = marks[p.id]
                 )
             }
-            result[p.id] = decision
+            result[p.id] = if (p.role != PositionRole.GK && !isPresser && owner?.id != p.id) {
+                spread(p, decision, players, owner)
+            } else decision
         }
 
         return result
@@ -571,6 +573,26 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                 return steerToTarget(player, anchorX, adjustedY, sprint = false)
             }
         }
+    }
+
+    /** Afasta quem não está pressionando de companheiros colados e do próprio dono da bola. */
+    private fun spread(p: SimPlayer, d: AiDecision, players: List<SimPlayer>, owner: SimPlayer?): AiDecision {
+        var x = d.moveX
+        var y = d.moveY
+        for (m in players) {
+            if (m.id == p.id || m.side != p.side || m.isSentOff) continue
+            val radius = if (m.id == owner?.id) 7f else 4f
+            val dx = p.x - m.x
+            val dy = p.y - m.y
+            val dist = hypot(dx, dy)
+            if (dist < radius && dist > 0.1f) {
+                val push = (radius - dist) / radius * 1.2f
+                x += dx / dist * push
+                y += dy / dist * push
+            }
+        }
+        val mag = hypot(x, y)
+        return if (mag > 1f) d.copy(moveX = x / mag, moveY = y / mag) else d.copy(moveX = x, moveY = y)
     }
 
     /** Cada marcador pega um adversário diferente, começando pelos mais perigosos. */

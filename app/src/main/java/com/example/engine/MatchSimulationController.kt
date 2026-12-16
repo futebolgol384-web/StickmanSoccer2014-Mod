@@ -85,6 +85,8 @@ class MatchSimulationController(
     private var bounceSoundCooldown = 0f
 
     private var accumulator = 0f
+    private var shownBanner: String? = null
+    private var bannerAge = 0f
 
     init {
         initSquads()
@@ -542,6 +544,13 @@ class MatchSimulationController(
             MatchPhase.LIVE -> Unit
         }
 
+        if (phaseBanner != shownBanner) {
+            shownBanner = phaseBanner
+            bannerAge = 0f
+        }
+        bannerAge += dt
+        if (bannerAge > 1.5f) phaseBanner = null
+
         val isTraining = pitchConfig.mode == MatchMode.TRAINING
         if (!isTraining) {
             // Update match clock
@@ -589,10 +598,19 @@ class MatchSimulationController(
         if (playerCareerLockId == null) {
             val currentCtrl = players.find { it.id == controlledPlayerId }
             val owner = ball.ownerId?.let { id -> players.find { it.id == id } }
-            if (owner != null && owner.side == humanSide) {
+            if (currentCtrl?.role == PositionRole.GK) {
+                switchToBestHumanPlayer(preferSecond = false)
+            } else if (owner != null && owner.side == humanSide && owner.role != PositionRole.GK) {
                 controlledPlayerId = owner.id
             } else if (input.switchRequested || currentCtrl == null || currentCtrl.isSentOff) {
                 switchToBestHumanPlayer(preferSecond = input.switchRequested)
+            } else if (owner == null && ball.passInFlightFromSide == humanSide) {
+                // Passe no ar: o controle já vai para quem vai receber
+                val futureX = ball.x + ball.vx * 0.45f
+                val futureY = ball.y + ball.vy * 0.45f
+                players.filter {
+                    it.side == humanSide && !it.isSentOff && it.role != PositionRole.GK && it.id != ball.lastTouchPlayerId
+                }.minByOrNull { hypot(it.x - futureX, it.y - futureY) }?.let { controlledPlayerId = it.id }
             } else if ((owner?.side ?: ball.lastTouchSide) != humanSide) {
                 // Sem botão TROCAR: na defesa o controle vai para quem está mais perto da bola
                 val closest = players.filter { it.side == humanSide && !it.isSentOff && it.role != PositionRole.GK }
@@ -738,6 +756,18 @@ class MatchSimulationController(
             }
         }
 
+        // Quem vai receber o passe corre sozinho até a bola
+        val receiving = ball.ownerId == null && ball.passInFlightFromSide == player.side &&
+            ball.lastTouchPlayerId != player.id && hypot(ball.vx, ball.vy) > 3f
+        if (receiving) {
+            val dx = ball.x + ball.vx * 0.25f - player.x
+            val dy = ball.y + ball.vy * 0.25f - player.y
+            val d = hypot(dx, dy).coerceAtLeast(0.01f)
+            moveX = dx / d
+            moveY = dy / d
+            sprint = true
+        }
+
         // PRESSÃO / PRESSÃO DUPLA: o jogador vai sozinho na bola e desarma quando alcança
         val pressing = (input.press || input.doublePress) && !hasBall
         if (pressing) {
@@ -751,7 +781,7 @@ class MatchSimulationController(
             if (carrier != null && carrier.side != player.side && hypot(ball.x - player.x, ball.y - player.y) < 1.4f) {
                 attemptTackle(player, slide = false)
             }
-        } else if (controlMode == ControlMode.AUTOMATIC && moveMag < 0.12f && !player.isShielding) {
+        } else if (!receiving && controlMode == ControlMode.AUTOMATIC && moveMag < 0.12f && !player.isShielding) {
             val tactics = if (player.side == TeamSide.HOME) homeTactics else awayTactics
             val auto = ai.computeAutoAssistDecision(player, ball, players, tactics, matchSettings.difficulty, pitchConfig)
             moveX = auto.moveX
@@ -890,6 +920,11 @@ class MatchSimulationController(
         val reach = if (slide) 1.95f else 1.45f
         val distBall = hypot(ball.x - tackler.x, ball.y - tackler.y)
         val oppCarrier = ball.ownerId?.let { id -> players.find { it.id == id && it.side != tackler.side } }
+
+        if (oppCarrier?.role == PositionRole.GK &&
+            abs(ball.x) > pitchConfig.halfLength - pitchConfig.penaltyAreaLength &&
+            abs(ball.y) < pitchConfig.halfPenaltyAreaWidth
+        ) return
 
         val defSkill = (tackler.profile.attributes.defending - 40) / 59f
         if (distBall < reach) {

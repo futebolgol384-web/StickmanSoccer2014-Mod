@@ -61,8 +61,8 @@ class PhysicsEngine(
         val paceNorm = (player.profile.attributes.pace - 40) / 59f
         val accelNorm = (player.profile.attributes.acceleration - 40) / 59f
 
-        val baseWalkSpeed = (5.5f + paceNorm * 1.6f) * speedScale
-        val maxSprintSpeed = (8.8f + paceNorm * 2.4f) * speedScale
+        val baseWalkSpeed = (6.0f + paceNorm * 1.7f) * speedScale
+        val maxSprintSpeed = (9.5f + paceNorm * 2.6f) * speedScale
         val canSprint = wantsSprint && inputStrength > 0.25f
 
         val dribblePenalty = if (player.animState == AnimationState.KICK) 0.85f else 1.0f
@@ -333,9 +333,11 @@ class PhysicsEngine(
         // Check nearby players who can claim or intercept the ball
         var bestClaimant: SimPlayer? = null
         var bestScore = Float.NEGATIVE_INFINITY
+        val keeperHolding = players.firstOrNull { it.id == ball.ownerId && it.role == PositionRole.GK && isInsideOwnBox(it) }
 
         for (p in players) {
             if (p.isSentOff || p.stunTimer > 0f || p.touchCooldown > 0f) continue
+            if (keeperHolding != null && p.id != keeperHolding.id) continue
             val dx = ball.x - p.x
             val dy = ball.y - p.y
             val dist = hypot(dx, dy)
@@ -385,7 +387,9 @@ class PhysicsEngine(
             }
 
             // Outfield blocker / heavy first touch on powerful shots
-            if (bestClaimant.id != ball.ownerId && ballSpeed > 18f && bestClaimant.role != PositionRole.GK) {
+            if (bestClaimant.id != ball.ownerId && ballSpeed > 18f && bestClaimant.role != PositionRole.GK &&
+                ball.passInFlightFromSide != bestClaimant.side
+            ) {
                 val trapChance = ((bestClaimant.profile.attributes.ballControl - 35) / 65f).coerceIn(0.25f, 0.92f)
                 if (random.nextFloat() > trapChance) {
                     val angle = atan2(ball.vy, ball.vx) + (random.nextFloat() - 0.5f) * 1.1f
@@ -404,8 +408,8 @@ class PhysicsEngine(
                 ball.ownerId = bestClaimant.id
                 ball.lastTouchPlayerId = bestClaimant.id
                 ball.lastTouchSide = bestClaimant.side
-                ball.passInFlightFromSide = null
                 onTouch(bestClaimant)
+                ball.passInFlightFromSide = null
             }
 
             // Apply realistic dribble touch (ball stays ahead of feet, NOT glued!)
@@ -428,8 +432,8 @@ class PhysicsEngine(
             .minOfOrNull { hypot(it.x - carrier.x, it.y - carrier.y) } ?: 20f
         val pressureFactor = if (nearestOpponentDist < 2.4f && !carrier.isShielding) 1.25f else 1.0f
 
-        val baseLead = if (carrier.isShielding) 0.42f else 0.58f
-        val leadDist = (baseLead + (carrierSpeed / 10f) * (0.48f - dribbleNorm * 0.18f)) * pressureFactor
+        val baseLead = if (carrier.isShielding) 0.36f else 0.46f
+        val leadDist = (baseLead + (carrierSpeed / 10f) * (0.26f - dribbleNorm * 0.10f)) * pressureFactor
         val targetBallX = carrier.x + cos(carrier.facingAngle) * leadDist
         val targetBallY = carrier.y + sin(carrier.facingAngle) * leadDist
 
@@ -437,11 +441,11 @@ class PhysicsEngine(
         val dy = targetBallY - ball.y
 
         carrier.dribbleTouchPhase += (1.8f + carrierSpeed * 0.85f) * dt
-        val stiffness = 10.5f + controlNorm * 8.5f
+        val stiffness = 15f + controlNorm * 9f
         val desiredBallVx = carrier.vx * 1.03f + dx * stiffness
         val desiredBallVy = carrier.vy * 1.03f + dy * stiffness
 
-        val blend = 1f - exp(-(9.5f + controlNorm * 7f) * dt)
+        val blend = 1f - exp(-(16f + controlNorm * 8f) * dt)
         ball.vx += (desiredBallVx - ball.vx) * blend
         ball.vy += (desiredBallVy - ball.vy) * blend
         if (ball.z > 0.1f && ball.vz < 0f) {

@@ -9,22 +9,22 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 
 val ChakraPetchFamily = FontFamily(
-    Font(R.font.chakra_petch_regular, FontWeight.Normal),
-    Font(R.font.chakra_petch_medium, FontWeight.Medium),
-    Font(R.font.chakra_petch_bold, FontWeight.Bold)
+    Font(R.font.chakra_petch, FontWeight.Normal),
+    Font(R.font.chakra_petch, FontWeight.Medium),
+    Font(R.font.chakra_petch, FontWeight.Bold)
 )
 
 val BarlowCondensedFamily = FontFamily(
-    Font(R.font.barlow_condensed_regular, FontWeight.Normal),
-    Font(R.font.barlow_condensed_semibold, FontWeight.SemiBold),
-    Font(R.font.barlow_condensed_bold, FontWeight.Bold)
+    Font(R.font.barlow_condensed, FontWeight.Normal),
+    Font(R.font.barlow_condensed, FontWeight.SemiBold),
+    Font(R.font.barlow_condensed, FontWeight.Bold)
 )
 
 val InterFamily = FontFamily(
-    Font(R.font.inter_variable, FontWeight.Normal),
-    Font(R.font.inter_variable, FontWeight.Medium),
-    Font(R.font.inter_variable, FontWeight.SemiBold),
-    Font(R.font.inter_variable, FontWeight.Bold)
+    Font(R.font.inter, FontWeight.Normal),
+    Font(R.font.inter, FontWeight.Medium),
+    Font(R.font.inter, FontWeight.SemiBold),
+    Font(R.font.inter, FontWeight.Bold)
 )
 
 val VnxTypography = Typography(

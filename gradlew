@@ -15,6 +15,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+# SPDX-License-Identifier: Apache-2.0
+#
 
 ##############################################################################
 #
@@ -55,7 +57,7 @@
 #       Darwin, MinGW, and NonStop.
 #
 #   (3) This script is generated from the Groovy template
-#       https://github.com/gradle/gradle/blob/HEAD/subprojects/plugins/src/main/resources/org/gradle/api/internal/plugins/unixStartScript.txt
+#       https://github.com/gradle/gradle/blob/HEAD/platforms/jvm/plugins-application/src/main/resources/org/gradle/api/internal/plugins/unixStartScript.txt
 #       within the Gradle project.
 #
 #       You can find Gradle at https://github.com/gradle/gradle/.
@@ -87,7 +89,7 @@ APP_BASE_NAME=${0##*/}
 APP_HOME=$( cd -P "${APP_HOME:-./}" > /dev/null && printf '%s\n' "$PWD" ) || exit
 
 # Use the maximum available, or set MAX_FD != -1 to use that value.
-max_fd=maximum
+MAX_FD=maximum
 
 warn () {
     echo "$*"
@@ -112,7 +114,6 @@ case "$( uname )" in                #(
   NONSTOP* )        nonstop=true ;;
 esac
 
-CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
 
 
 # Determine the Java command to use to start the JVM.
@@ -142,22 +143,20 @@ fi
 
 # Increase the maximum file descriptors if we can.
 if ! "$cygwin" && ! "$darwin" && ! "$nonstop" ; then
-    case $max_fd in #(
+    case $MAX_FD in #(
       max*)
         # In POSIX sh, ulimit -H is undefined. That's why the result is checked to see if it worked.
         # shellcheck disable=SC2039,SC3045
-        max_fd=$( ulimit -H -n ) ||
+        MAX_FD=$( ulimit -H -n ) ||
             warn "Could not query maximum file descriptor limit"
-      ;;
     esac
-    case $max_fd in  #(
+    case $MAX_FD in  #(
       '' | soft) :;; #(
       *)
         # In POSIX sh, ulimit -n is undefined. That's why the result is checked to see if it worked.
         # shellcheck disable=SC2039,SC3045
-        ulimit -n "$max_fd" ||
-            warn "Could not set maximum file descriptor limit to $max_fd"
-      ;;
+        ulimit -n "$MAX_FD" ||
+            warn "Could not set maximum file descriptor limit to $MAX_FD"
     esac
 fi
 
@@ -165,13 +164,13 @@ fi
 #   * args from the command line
 #   * the main class name
 #   * -classpath
-#   * -D...
+#   * -D...appname settings
+#   * --module-path (only if needed)
 #   * DEFAULT_JVM_OPTS, JAVA_OPTS, and GRADLE_OPTS environment variables.
 
 # For Cygwin or MSYS, switch paths to Windows format before running java
 if "$cygwin" || "$msys" ; then
     APP_HOME=$( cygpath --path --mixed "$APP_HOME" )
-    CLASSPATH=$( cygpath --path --mixed "$CLASSPATH" )
 
     JAVACMD=$( cygpath --unix "$JAVACMD" )
 
@@ -179,16 +178,21 @@ if "$cygwin" || "$msys" ; then
     for arg do
         if
             case $arg in                                #(
-              -*)   false ;;                            # don't touch options  #(
-              /?*)  t=${arg#)/} t=/${t%%/*}              # looks like a POSIX filepath
+              -*)   false ;;                            # don't mess with options #(
+              /?*)  t=${arg#/} t=/${t%%/*}              # looks like a POSIX filepath
                     [ -e "$t" ] ;;                      #(
               *)    false ;;
             esac
         then
             arg=$( cygpath --path --ignore --mixed "$arg" )
         fi
-        # Roll the args list over, replacing each "arg" with one or two entries
-        # consisting of the arg either still in its original form, or modified
+        # Roll the args list around exactly as many times as the number of
+        # args, so each arg winds up back in the position where it started, but
+        # possibly modified.
+        #
+        # NB: a `for` loop captures its iteration list before it begins, so
+        # changing the positional parameters here affects neither the number of
+        # iterations, nor the values presented in `arg`.
         shift                   # remove old arg
         set -- "$@" "$arg"      # push replacement arg
     done
@@ -196,18 +200,17 @@ fi
 
 
 # Add default JVM options here. You can also use JAVA_OPTS and GRADLE_OPTS to pass JVM options to this script.
-DEFAULT_JVM_OPTS='-Dfile.encoding=UTF-8 "-Xmx64m" "-Xms64m"'
+DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
 
 # Collect all arguments for the java command:
-#   * DEFAULT_JVM_OPTS, JAVA_OPTS, JAVA_OPTS, and optsEnvironmentVar are not allowed to contain shell fragments,
+#   * DEFAULT_JVM_OPTS, JAVA_OPTS, and optsEnvironmentVar are not allowed to contain shell fragments,
 #     and any embedded shellness will be escaped.
 #   * For example: A user cannot expect ${Hostname} to be expanded, as it is an environment variable and will be
-#     treated as '${Hostname}' itself on the command line, which is not a valid hostname.
+#     treated as '${Hostname}' itself on the command line.
 
 set -- \
         "-Dorg.gradle.appname=$APP_BASE_NAME" \
-        -classpath "$CLASSPATH" \
-        org.gradle.wrapper.GradleWrapperMain \
+        -jar "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" \
         "$@"
 
 # Stop when "xargs" is not available.
@@ -220,79 +223,26 @@ fi
 #
 # With -n1 it outputs one arg per line, with the quotes and backslashes removed.
 #
-# In POSIX-compatible implementations, "xargs" will break if any of the arguments contain newlines.
-# That is the case for any of the DEFAULT_JVM_OPTS, JAVA_OPTS, or GRADLE_OPTS that contain newlines.
+# In Bash we could simply go:
 #
-# There is a known issue with this, but it is not a major problem because the Gradle wrapper does not
-# allow newlines in those variables in the first place.
+#   readarray ARGS < <( xargs -n1 <<<"$var" ) &&
+#   set -- "${ARGS[@]}" "$@"
 #
-# https://github.com/gradle/gradle/issues/18126
+# but POSIX shell has neither arrays nor command substitution, so instead we
+# post-process each arg (as a line of input to sed) to backslash-escape any
+# character that might be a shell metacharacter, then use eval to reverse
+# that process (while maintaining the separation between arguments), and wrap
+# the whole thing up as a single "set" statement.
 #
-# The code below is a workaround for that issue.
+# This will of course break if any of these variables contains a newline or
+# an unmatched quote.
 #
-# With -n1 it outputs one arg per line, with the quotes and backslashes removed.
-#
-# In POSIX-compatible implementations, "xargs" will break if any of the arguments contain newlines.
-# That is the case for any of the DEFAULT_JVM_OPTS, JAVA_OPTS, or GRADLE_OPTS that contain newlines.
-#
-# There is a known issue with this, but it is not a major problem because the Gradle wrapper does not
-# allow newlines in those variables in the first place.
-#
-# https://github.com/gradle/gradle/issues/18126
-#
-# The code below is a workaround for that issue.
-#
-# With -n1 it outputs one arg per line, with the quotes and backslashes removed.
-#
-# In POSIX-compatible implementations, "xargs" will break if any of the arguments contain newlines.
-# That is the case for any of the DEFAULT_JVM_OPTS, JAVA_OPTS, or GRADLE_OPTS that contain newlines.
-#
-# There is a known issue with this, but it is not a major problem because the Gradle wrapper does not
-# allow newlines in those variables in the first place.
-#
-# https://github.com/gradle/gradle/issues/18126
-#
-# The code below is a workaround for that issue.
 
-# Stop when "xargs" is not available.
-if ! command -v xargs >/dev/null 2>&1
-then
-    die "xargs is not available"
-fi
-
-# Use "xargs" to parse quoted args.
-#
-# With -n1 it outputs one arg per line, with the quotes and backslashes removed.
-#
-# In POSIX-compatible implementations, "xargs" will break if any of the arguments contain newlines.
-# That is the case for any of the DEFAULT_JVM_OPTS, JAVA_OPTS, or GRADLE_OPTS that contain newlines.
-#
-# There is a known issue with this, but it is not a major problem because the Gradle wrapper does not
-# allow newlines in those variables in the first place.
-#
-# https://github.com/gradle/gradle/issues/18126
-#
-# The code below is a workaround for that issue.
-#
-# Escape application args
-#
-#
-# Note: the 'sed' commands below are intentional.
-#
-#   * The first sed expression escapes every character that is special to the shell
-#     (including backslash and dollar) by prefixing it with a backslash.
-#   * The second sed expression joins the lines with spaces and removes the trailing newline.
-#
-# This is necessary because we will later pass the result of this to the shell via eval.
-#
-# See the "Important for running" section above for more details.
-#
-# shellcheck disable=SC2046
 eval "set -- $(
-    printf '%s\n' "$DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS" |
-    xargs -n1 |
-    sed ' s~[^-[:alnum:]+,./:=@_]~\\&~g; ' |
-    tr '\n' ' '
-)" '"$@"'
+        printf '%s\n' "$DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS" |
+        xargs -n1 |
+        sed ' s~[^-[:alnum:]+,./:=@_]~\\&~g; ' |
+        tr '\n' ' '
+    )" '"$@"'
 
 exec "$JAVACMD" "$@"

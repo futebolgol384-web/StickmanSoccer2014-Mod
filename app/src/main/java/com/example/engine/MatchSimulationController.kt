@@ -87,6 +87,7 @@ class MatchSimulationController(
     private var accumulator = 0f
     private var shownBanner: String? = null
     private var bannerAge = 0f
+    private var switchCooldown = 0f
 
     init {
         initSquads()
@@ -549,6 +550,7 @@ class MatchSimulationController(
             bannerAge = 0f
         }
         bannerAge += dt
+        if (switchCooldown > 0f) switchCooldown -= dt
         if (bannerAge > 1.5f) phaseBanner = null
 
         val isTraining = pitchConfig.mode == MatchMode.TRAINING
@@ -615,10 +617,14 @@ class MatchSimulationController(
                 // Sem botão TROCAR: na defesa o controle vai para quem está mais perto da bola
                 val closest = players.filter { it.side == humanSide && !it.isSentOff && it.role != PositionRole.GK }
                     .minByOrNull { hypot(it.x - ball.x, it.y - ball.y) }
-                if (closest != null && hypot(closest.x - ball.x, closest.y - ball.y) + 4f <
-                    hypot(currentCtrl.x - ball.x, currentCtrl.y - ball.y)
+                val myDist = hypot(currentCtrl.x - ball.x, currentCtrl.y - ball.y)
+                // Com o analógico em uso, só troca se o seu jogador ficou muito longe do lance
+                val steering = hypot(input.moveX, input.moveY) > 0.2f
+                if (closest != null && switchCooldown <= 0f && (!steering || myDist > 22f) &&
+                    hypot(closest.x - ball.x, closest.y - ball.y) + 6f < myDist
                 ) {
                     controlledPlayerId = closest.id
+                    switchCooldown = 1.2f
                 }
             } else if (matchSettings.autoSwitchOnAirBalls && ball.ownerId == null && ball.z > 0.7f) {
                 val closest = players.filter { it.side == humanSide && !it.isSentOff && it.role != PositionRole.GK }
@@ -791,6 +797,16 @@ class MatchSimulationController(
 
         physics.stepPlayerMovement(player, moveX, moveY, sprint, dt)
 
+        // FINTA (CHUTE + ENFIADA): ameaça chutar, corta e deixa o marcador para trás
+        if (input.feint && hasBall && player.skillBurstTimer <= 0f) {
+            player.skillBurstTimer = 0.5f
+            player.animState = AnimationState.KICK
+            player.animTimer = 0.25f
+            players.filter { it.side != player.side && it.role != PositionRole.GK && hypot(it.x - player.x, it.y - player.y) < 4.5f }
+                .forEach { it.stunTimer = 0.45f }
+            phaseBanner = "FINTA!"
+        }
+
         val canKickBall = hasBall || (hypot(ball.x - player.x, ball.y - player.y) < 1.85f && ball.z < 2.2f && player.touchCooldown <= 0f)
         val aimAngle = if (moveMag > 0.2f) {
             atan2(input.moveY, input.moveX)
@@ -814,7 +830,6 @@ class MatchSimulationController(
                         KickType.VOLLEY -> phaseBanner = "VOLEIO!"
                         KickType.CHIP_SHOT -> phaseBanner = "CAVADINHA!"
                         KickType.LOW_DRIVEN_SHOT -> phaseBanner = "CHUTE RASTEIRO!"
-                        KickType.SHOT -> if (input.shootAction.power in 0.68f..0.88f) phaseBanner = "CHUTE CALIBRADO!"
                         else -> Unit
                     }
                     physics.executeKick(player, ball, kickType, oppGoalX, goalBiasY, input.shootAction.power, input.shootAction.finesse)

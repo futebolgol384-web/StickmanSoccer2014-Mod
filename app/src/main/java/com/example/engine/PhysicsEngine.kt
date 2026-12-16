@@ -525,9 +525,8 @@ class PhysicsEngine(
                 val baseShot = if (finesse) 20.5f + clampedPower * 11f else 22.5f + clampedPower * 15f
                 speed = (baseShot + shootSkill * 4.5f) * timedBonus
                 liftVz = if (finesse) 3.4f + clampedPower * 2.4f else 2.1f + clampedPower * 4.2f
-                if (finesse || isTimedSweetSpot) {
-                    spin = if (targetY < ball.y) -4.6f else 4.6f
-                }
+                // Todo chute faz curva
+                spin = if (targetY < ball.y) -6.5f else 6.5f
                 ball.passInFlightFromSide = null
             }
             KickType.LOW_DRIVEN_SHOT -> {
@@ -558,8 +557,14 @@ class PhysicsEngine(
             }
         }
 
-        ball.vx = cos(finalAngle) * speed
-        ball.vy = sin(finalAngle) * speed
+        // No chute, sai um pouco aberto para a curva trazer a bola de volta ao alvo
+        val launchAngle = if (kickType == KickType.SHOT) {
+            finalAngle - spin * 0.14f * (dist / speed).coerceAtMost(1f) * 0.5f
+        } else {
+            finalAngle
+        }
+        ball.vx = cos(launchAngle) * speed
+        ball.vy = sin(launchAngle) * speed
         ball.vz = liftVz
         ball.spin = spin
         ball.ownerId = null

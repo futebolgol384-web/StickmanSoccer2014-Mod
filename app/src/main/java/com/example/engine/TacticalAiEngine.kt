@@ -529,7 +529,8 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                     player.aiTargetY = runY
                     return steerToTarget(player, runX, runY, sprint = true)
                 }
-                val (openX, openY) = findSpace(player, anchorX, anchorY, owner, players, level, pitchConfig)
+                val openX = anchorX
+                val openY = anchorY
                 player.aiState = AiState.SUPPORT_ATTACK
                 player.aiTargetX = openX
                 player.aiTargetY = openY
@@ -552,7 +553,8 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                 val maxMidY = pitchConfig.halfWidth - 4f
                 val triX = (anchorX * 0.55f + (ball.x + attackDir * 6f) * 0.45f).coerceIn(-maxMidX, maxMidX)
                 val triY = (anchorY * 0.65f + (ball.y + (if (anchorY > ball.y) supportSpread else -supportSpread)) * 0.35f).coerceIn(-maxMidY, maxMidY)
-                val (openX, openY) = findSpace(player, triX, triY, owner, players, level, pitchConfig)
+                val openX = triX
+                val openY = triY
                 player.aiState = AiState.SUPPORT_ATTACK
                 player.aiTargetX = openX
                 player.aiTargetY = openY
@@ -581,12 +583,12 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         var y = d.moveY
         for (m in players) {
             if (m.id == p.id || m.side != p.side || m.isSentOff) continue
-            val radius = if (m.id == owner?.id) 7f else 4f
+            val radius = if (m.id == owner?.id) 4f else 2.5f
             val dx = p.x - m.x
             val dy = p.y - m.y
             val dist = hypot(dx, dy)
             if (dist < radius && dist > 0.1f) {
-                val push = (radius - dist) / radius * 1.2f
+                val push = (radius - dist) / radius * 0.6f
                 x += dx / dist * push
                 y += dy / dist * push
             }
@@ -609,45 +611,21 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         val free = players.filter {
             it.side == side && !it.isSentOff && it.id != controlledPlayerId && it.id !in pressers &&
                 (it.role.line == LineGroup.DEFENSE || it.role == PositionRole.CDM ||
-                    (level >= 2 && it.role.line == LineGroup.MIDFIELD))
+                    (level >= 4 && it.role.line == LineGroup.MIDFIELD))
         }.toMutableList()
         val threats = players.filter {
             it.side != side && !it.isSentOff && it.role != PositionRole.GK && it.id != ball.ownerId &&
-                abs(it.x - ownGoalX) < pitchConfig.pitchLength * 0.65f
+                abs(it.x - ownGoalX) < pitchConfig.pitchLength * 0.45f
         }.sortedBy { hypot(it.x - ownGoalX, it.y) }
 
         val result = HashMap<String, SimPlayer>()
         for (opp in threats) {
             val marker = free.minByOrNull { hypot(it.x - opp.x, it.y - opp.y) } ?: break
-            if (hypot(marker.x - opp.x, marker.y - opp.y) > 16f + level * 2f) continue
+            if (hypot(marker.x - opp.x, marker.y - opp.y) > 12f) continue
             result[marker.id] = opp
             free.remove(marker)
         }
         return result
-    }
-
-    /** Sem a bola: se estiver marcado ou com a linha de passe fechada, procura um espaço livre perto. */
-    private fun findSpace(
-        player: SimPlayer,
-        x: Float,
-        y: Float,
-        owner: SimPlayer?,
-        players: List<SimPlayer>,
-        level: Int,
-        pitchConfig: PitchConfig
-    ): Pair<Float, Float> {
-        if (owner == null || level < 1) return x to y
-        val opponents = players.filter { it.side != player.side && !it.isSentOff }
-        fun open(px: Float, py: Float) = min(
-            opponents.minOfOrNull { hypot(it.x - px, it.y - py) } ?: 10f,
-            (opponents.minOfOrNull { pointToSegmentDistance(it.x, it.y, owner.x, owner.y, px, py) } ?: 10f) * 2f
-        )
-        if (open(x, y) > 4f) return x to y
-        val maxX = pitchConfig.halfLength - 3f
-        val maxY = pitchConfig.halfWidth - 3f
-        return listOf(0f to 5f, 0f to -5f, 4f to 3f, 4f to -3f, -4f to 0f)
-            .map { (dx, dy) -> (x + dx).coerceIn(-maxX, maxX) to (y + dy).coerceIn(-maxY, maxY) }
-            .maxByOrNull { open(it.first, it.second) } ?: (x to y)
     }
 
     private fun findBestPassOption(

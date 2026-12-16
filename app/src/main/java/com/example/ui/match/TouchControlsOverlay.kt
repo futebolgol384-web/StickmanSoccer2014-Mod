@@ -55,16 +55,31 @@ fun TouchControlsOverlay(
     var queuedThrough by remember { mutableStateOf<ActionTrigger?>(null) }
     var queuedSlideTackle by remember { mutableStateOf(false) }
 
+    // Chute no toque: espera um instante para dar tempo de virar finta com ENFIADA
+    var shotPending by remember { mutableStateOf(false) }
+    var feintHeld by remember { mutableStateOf(false) }
+    var queuedFeint by remember { mutableStateOf(false) }
+
+    LaunchedEffect(shotPending) {
+        if (shotPending) {
+            kotlinx.coroutines.delay(180L)
+            queuedShoot = ActionTrigger(0.85f)
+            shotPending = false
+        }
+    }
+
     // Ao ganhar/perder a bola os botões trocam: solta o que ficou preso
     LaunchedEffect(isAttacking) {
         isPressing = false
         isDoublePressing = false
         activeChargeRatio = 0f
+        shotPending = false
+        feintHeld = false
     }
 
     LaunchedEffect(
         moveX, moveY, isPressing, isDoublePressing, activeChargeRatio,
-        queuedPass, queuedShoot, queuedThrough, queuedSlideTackle
+        queuedPass, queuedShoot, queuedThrough, queuedSlideTackle, queuedFeint
     ) {
         onInputUpdate(
             InputState(
@@ -76,13 +91,15 @@ fun TouchControlsOverlay(
                 passAction = queuedPass,
                 shootAction = queuedShoot,
                 throughAction = queuedThrough,
-                slideTackleRequested = queuedSlideTackle
+                slideTackleRequested = queuedSlideTackle,
+                feint = queuedFeint
             )
         )
         if (queuedPass != null) queuedPass = null
         if (queuedShoot != null) queuedShoot = null
         if (queuedThrough != null) queuedThrough = null
         if (queuedSlideTackle) queuedSlideTackle = false
+        if (queuedFeint) queuedFeint = false
     }
 
     Box(
@@ -121,16 +138,26 @@ fun TouchControlsOverlay(
                     label = "ENFIADA",
                     color = Color(0xFFA855F7),
                     size = btnSize,
-                    onCharging = { activeChargeRatio = it },
-                    onRelease = { power -> activeChargeRatio = 0f; queuedThrough = ActionTrigger(power) },
+                    onCharging = {
+                        if (it > 0f && shotPending) {
+                            shotPending = false
+                            feintHeld = true
+                            queuedFeint = true
+                        } else if (!feintHeld) {
+                            activeChargeRatio = it
+                        }
+                    },
+                    onRelease = { power ->
+                        activeChargeRatio = 0f
+                        if (feintHeld) feintHeld = false else queuedThrough = ActionTrigger(power)
+                    },
                     modifier = Modifier.align(Alignment.TopStart).testTag("btn_through")
                 )
-                ChargeActionButton(
+                TapActionButton(
                     label = "CHUTE",
                     color = BroadcastCrimson,
                     size = btnSize,
-                    onCharging = { activeChargeRatio = it },
-                    onRelease = { power -> activeChargeRatio = 0f; queuedShoot = ActionTrigger(power) },
+                    onTap = { shotPending = true },
                     modifier = Modifier.align(Alignment.TopEnd).testTag("btn_shoot")
                 )
                 ChargeActionButton(

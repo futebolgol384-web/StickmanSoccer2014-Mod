@@ -37,8 +37,6 @@ val VnxShapes = Shapes(
     extraLarge = RoundedCornerShape(24.dp)
 )
 
-val VnxTypography = Typography()
-
 @Composable
 fun VnxSoccerTheme(
     content: @Composable () -> Unit

@@ -33,7 +33,7 @@ import kotlin.math.hypot
 /**
  * Multi-touch mobile game controls:
  * - Left 360-degree responsive virtual analog stick
- * - Right contextual Attack (Pass, Shoot, Through, Cross, Sprint, Dribble) & Defense (Press, Tackle, Slide, Switch) buttons
+ * - Right contextual Attack (Pass, Shoot, Through) & Defense (Press, Double Press, Slide) buttons
  * - Supports simultaneous touches + customizable scale, opacity, and offset
  */
 @Composable
@@ -45,51 +45,43 @@ fun TouchControlsOverlay(
 ) {
     var moveX by remember { mutableFloatStateOf(0f) }
     var moveY by remember { mutableFloatStateOf(0f) }
-    var isSprinting by remember { mutableStateOf(false) }
+    var isDoublePressing by remember { mutableStateOf(false) }
     var isPressing by remember { mutableStateOf(false) }
-    var isDribbling by remember { mutableStateOf(false) }
-    var shotModifier by remember { mutableIntStateOf(0) } // 0 = Normal, 1 = Finesse, 2 = Chip
     var activeChargeRatio by remember { mutableFloatStateOf(0f) }
 
     // Single-frame triggers queued until next tick
     var queuedPass by remember { mutableStateOf<ActionTrigger?>(null) }
     var queuedShoot by remember { mutableStateOf<ActionTrigger?>(null) }
     var queuedThrough by remember { mutableStateOf<ActionTrigger?>(null) }
-    var queuedCross by remember { mutableStateOf<ActionTrigger?>(null) }
-    var queuedSwitch by remember { mutableStateOf(false) }
-    var queuedStandTackle by remember { mutableStateOf(false) }
     var queuedSlideTackle by remember { mutableStateOf(false) }
 
-    // Push live input state whenever continuous inputs or triggers change
+    // Ao ganhar/perder a bola os botões trocam: solta o que ficou preso
+    LaunchedEffect(isAttacking) {
+        isPressing = false
+        isDoublePressing = false
+        activeChargeRatio = 0f
+    }
+
     LaunchedEffect(
-        moveX, moveY, isSprinting, isPressing, isDribbling, activeChargeRatio,
-        queuedPass, queuedShoot, queuedThrough, queuedCross,
-        queuedSwitch, queuedStandTackle, queuedSlideTackle
+        moveX, moveY, isPressing, isDoublePressing, activeChargeRatio,
+        queuedPass, queuedShoot, queuedThrough, queuedSlideTackle
     ) {
         onInputUpdate(
             InputState(
                 moveX = moveX,
                 moveY = moveY,
-                sprint = isSprinting,
                 press = isPressing,
-                skillDribble = isDribbling,
+                doublePress = isDoublePressing,
                 activeChargeRatio = activeChargeRatio,
                 passAction = queuedPass,
                 shootAction = queuedShoot,
                 throughAction = queuedThrough,
-                crossAction = queuedCross,
-                switchRequested = queuedSwitch,
-                standTackleRequested = queuedStandTackle,
                 slideTackleRequested = queuedSlideTackle
             )
         )
-        // Consume one-shot triggers after dispatching
         if (queuedPass != null) queuedPass = null
         if (queuedShoot != null) queuedShoot = null
         if (queuedThrough != null) queuedThrough = null
-        if (queuedCross != null) queuedCross = null
-        if (queuedSwitch) queuedSwitch = false
-        if (queuedStandTackle) queuedStandTackle = false
         if (queuedSlideTackle) queuedSlideTackle = false
     }
 
@@ -113,162 +105,65 @@ fun TouchControlsOverlay(
                 .testTag("virtual_analog_stick")
         )
 
-        // RIGHT: Contextual Action Cluster
+        // 3 botões: ataque (ENFIADA, CHUTE, PASSE) e defesa (DUPLA, CARRINHO, PRESSÃO)
         val btnScale = controlSettings.buttonsScale
-        val btnSize = (56f * btnScale).dp
-        val largeBtnSize = (64f * btnScale).dp
+        val btnSize = (74f * btnScale).dp
 
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .offset(x = controlSettings.buttonsOffsetX.dp, y = controlSettings.buttonsOffsetY.dp)
-                .width((212f * btnScale).dp)
-                .height((168f * btnScale).dp)
+                .width((188f * btnScale).dp)
+                .height((156f * btnScale).dp)
         ) {
-            // SPRINT (Always available at top-right)
-            HoldActionButton(
-                label = "CORRER",
-                color = BroadcastGold,
-                size = btnSize,
-                isActive = isSprinting,
-                onHoldChanged = { isSprinting = it },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .testTag("btn_sprint")
-            )
-
             if (isAttacking) {
-                // DRIBBLE / SHIELD (hold) + tap cycles FINESSE / CHIP shot modifier
-                HoldActionButton(
-                    label = when (shotModifier) {
-                        1 -> "COLOC."
-                        2 -> "CAVAD."
-                        else -> "DRIBLE"
-                    },
-                    color = BroadcastCyan,
-                    size = (50f * btnScale).dp,
-                    isActive = isDribbling || shotModifier != 0,
-                    onHoldChanged = { holding ->
-                        isDribbling = holding
-                        if (holding) shotModifier = (shotModifier + 1) % 3
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = (16f * btnScale).dp, y = (4f * btnScale).dp)
-                        .testTag("btn_dribble")
-                )
-
-                // CROSS (Left-middle)
                 ChargeActionButton(
-                    label = "CRUZ.",
-                    color = Color(0xFF38BDF8),
-                    size = btnSize,
-                    onCharging = { activeChargeRatio = it },
-                    onRelease = { power -> activeChargeRatio = 0f; queuedCross = ActionTrigger(power) },
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .offset(y = (8f * btnScale).dp)
-                        .testTag("btn_cross")
-                )
-
-                // THROUGH BALL (Top-center)
-                ChargeActionButton(
-                    label = "LANÇ.",
+                    label = "ENFIADA",
                     color = Color(0xFFA855F7),
                     size = btnSize,
                     onCharging = { activeChargeRatio = it },
                     onRelease = { power -> activeChargeRatio = 0f; queuedThrough = ActionTrigger(power) },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(x = (-6f * btnScale).dp)
-                        .testTag("btn_through")
+                    modifier = Modifier.align(Alignment.TopStart).testTag("btn_through")
                 )
-
-                // PASS (Bottom-center)
+                ChargeActionButton(
+                    label = "CHUTE",
+                    color = BroadcastCrimson,
+                    size = btnSize,
+                    onCharging = { activeChargeRatio = it },
+                    onRelease = { power -> activeChargeRatio = 0f; queuedShoot = ActionTrigger(power) },
+                    modifier = Modifier.align(Alignment.TopEnd).testTag("btn_shoot")
+                )
                 ChargeActionButton(
                     label = "PASSE",
                     color = ElectricLime,
-                    size = largeBtnSize,
+                    size = btnSize,
                     onCharging = { activeChargeRatio = it },
                     onRelease = { power -> activeChargeRatio = 0f; queuedPass = ActionTrigger(power) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .offset(x = (-10f * btnScale).dp)
-                        .testTag("btn_pass")
-                )
-
-                // SHOOT (Bottom-right)
-                ChargeActionButton(
-                    label = when (shotModifier) {
-                        1 -> "COLOC."
-                        2 -> "CAVAD."
-                        else -> "CHUTE"
-                    },
-                    color = BroadcastCrimson,
-                    size = largeBtnSize,
-                    onCharging = { activeChargeRatio = it },
-                    onRelease = { power ->
-                        activeChargeRatio = 0f
-                        queuedShoot = ActionTrigger(
-                            power = power,
-                            finesse = shotModifier == 1,
-                            chip = shotModifier == 2,
-                            lowDriven = isSprinting && power > 0.78f && shotModifier == 0
-                        )
-                        shotModifier = 0
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .testTag("btn_shoot")
+                    modifier = Modifier.align(Alignment.BottomCenter).testTag("btn_pass")
                 )
             } else {
-                // DEFENSE CLUSTER
-                // SWITCH PLAYER (Top-center)
-                TapActionButton(
-                    label = "TROCAR",
+                HoldActionButton(
+                    label = "DUPLA",
                     color = BroadcastCyan,
                     size = btnSize,
-                    onTap = { queuedSwitch = true },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(x = (-14f * btnScale).dp)
-                        .testTag("btn_switch")
+                    isActive = isDoublePressing,
+                    onHoldChanged = { isDoublePressing = it },
+                    modifier = Modifier.align(Alignment.TopStart).testTag("btn_double_press")
                 )
-
-                // SLIDE TACKLE (Center-left)
                 TapActionButton(
                     label = "CARRINHO",
                     color = BroadcastOrange,
                     size = btnSize,
                     onTap = { queuedSlideTackle = true },
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .offset(y = (14f * btnScale).dp)
-                        .testTag("btn_slide_tackle")
+                    modifier = Modifier.align(Alignment.TopEnd).testTag("btn_slide_tackle")
                 )
-
-                // PRESS (Bottom-center)
                 HoldActionButton(
                     label = "PRESSÃO",
                     color = ElectricLime,
-                    size = largeBtnSize,
+                    size = btnSize,
                     isActive = isPressing,
                     onHoldChanged = { isPressing = it },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .offset(x = (-10f * btnScale).dp)
-                        .testTag("btn_press")
-                )
-
-                // STAND TACKLE (Bottom-right)
-                TapActionButton(
-                    label = "DESARME",
-                    color = BroadcastCrimson,
-                    size = largeBtnSize,
-                    onTap = { queuedStandTackle = true },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .testTag("btn_tackle")
+                    modifier = Modifier.align(Alignment.BottomCenter).testTag("btn_press")
                 )
             }
         }

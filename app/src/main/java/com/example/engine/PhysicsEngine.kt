@@ -19,7 +19,9 @@ class PhysicsEngine(
         desiredDirY: Float,
         wantsSprint: Boolean,
         dt: Float,
-        unlimitedStamina: Boolean = false
+        unlimitedStamina: Boolean = true, // estamina infinita no jogo inteiro
+        speedScale: Float = 1f,
+        hasBall: Boolean = false
     ) {
         if (player.isSentOff) {
             player.vx = 0f
@@ -59,40 +61,35 @@ class PhysicsEngine(
 
         val paceNorm = (player.profile.attributes.pace - 40) / 59f
         val accelNorm = (player.profile.attributes.acceleration - 40) / 59f
-        val staminaNorm = (player.profile.attributes.stamina - 40) / 59f
 
-        val baseWalkSpeed = 4.6f + paceNorm * 1.4f
-        val maxSprintSpeed = 7.4f + paceNorm * 2.15f
-        val canSprint = wantsSprint && (unlimitedStamina || player.stamina > 6f) && inputStrength > 0.25f
+        // +20% de velocidade; com a bola o jogador é um pouco mais lento (drible reduz a perda)
+        val dribbleNorm = ((player.profile.attributes.dribbling - 40) / 59f).coerceIn(0f, 1f)
+        val ballFactor = if (hasBall) 0.88f + dribbleNorm * 0.07f else 1f
+        val baseWalkSpeed = (6.6f + paceNorm * 1.92f) * speedScale * ballFactor
+        val maxSprintSpeed = (10.56f + paceNorm * 2.88f) * speedScale * ballFactor
+        val canSprint = wantsSprint && inputStrength > 0.25f
 
-        val staminaFactor = 0.72f + 0.28f * (player.stamina / 100f)
         val dribblePenalty = if (player.animState == AnimationState.KICK) 0.85f else 1.0f
         val skillBoost = if (player.skillBurstTimer > 0f) 1.18f else 1.0f
-        // VNX gameplay tuning: +20% movement pace, preserving stamina, dribble and skill penalties.
-        val targetMaxSpeed = (if (canSprint) maxSprintSpeed else baseWalkSpeed) * 1.20f *
-            staminaFactor * dribblePenalty * skillBoost * inputStrength
+        val targetMaxSpeed = (if (canSprint) maxSprintSpeed else baseWalkSpeed) * dribblePenalty * skillBoost * inputStrength
 
-        // Stamina update
-        if (unlimitedStamina) {
-            player.stamina = 100f
-        } else if (canSprint) {
-            val drainRate = 11.5f - staminaNorm * 4.5f
-            player.stamina = (player.stamina - drainRate * dt).coerceAtLeast(0f)
+        player.stamina = 100f
+
+        // Aceleração progressiva, freada forte e curva com pouco deslizamento lateral
+        if (inputStrength > 0.05f) {
+            val along = player.vx * normX + player.vy * normY
+            val sideX = player.vx - along * normX
+            val sideY = player.vy - along * normY
+            val alongRate = if (along < 0f || along > targetMaxSpeed) 17f else 11f + accelNorm * 9f
+            val newAlong = along + (targetMaxSpeed - along) * (1f - exp(-alongRate * dt))
+            val grip = exp(-(14f + accelNorm * 8f - (if (hasBall) 2f else 0f)) * dt)
+            player.vx = normX * newAlong + sideX * grip
+            player.vy = normY * newAlong + sideY * grip
         } else {
-            val regenRate = if (inputStrength < 0.1f) 9.5f else 4.2f
-            player.stamina = (player.stamina + regenRate * dt).coerceAtMost(100f)
+            val brake = exp(-16f * dt)
+            player.vx *= brake
+            player.vy *= brake
         }
-
-        val desiredVx = normX * targetMaxSpeed
-        val desiredVy = normY * targetMaxSpeed
-
-        // Smooth acceleration & realistic turning inertia
-        val accelRate = 14f + accelNorm * 12f
-        val decelRate = 11f
-        val blend = if (inputStrength > 0.05f) (1f - exp(-accelRate * dt)) else (1f - exp(-decelRate * dt))
-
-        player.vx += (desiredVx - player.vx) * blend
-        player.vy += (desiredVy - player.vy) * blend
 
         val maxBoundX = if (pitchConfig.hasPerimeterWalls) pitchConfig.halfLength - 0.5f else pitchConfig.halfLength + 2.2f
         val maxBoundY = if (pitchConfig.hasPerimeterWalls) pitchConfig.halfWidth - 0.5f else pitchConfig.halfWidth + 2.2f
@@ -103,13 +100,13 @@ class PhysicsEngine(
         if (speed > 0.35f) {
             val targetAngle = atan2(player.vy, player.vx)
             player.facingAngle = lerpAngle(player.facingAngle, targetAngle, (1f - exp(-14f * dt)))
-            player.runCyclePhase += speed * dt * 2.1f
+            player.runCyclePhase += speed * dt * 1.8f
         }
 
         if (player.animTimer <= 0f) {
             player.animState = when {
                 speed < 0.45f -> AnimationState.IDLE
-                canSprint && speed > 5.8f -> AnimationState.SPRINT
+                canSprint && speed > 7f -> AnimationState.SPRINT
                 else -> AnimationState.RUN
             }
         }
@@ -345,9 +342,11 @@ class PhysicsEngine(
         // Check nearby players who can claim or intercept the ball
         var bestClaimant: SimPlayer? = null
         var bestScore = Float.NEGATIVE_INFINITY
+        val keeperHolding = players.firstOrNull { it.id == ball.ownerId && it.role == PositionRole.GK && isInsideOwnBox(it) }
 
         for (p in players) {
             if (p.isSentOff || p.stunTimer > 0f || p.touchCooldown > 0f) continue
+            if (keeperHolding != null && p.id != keeperHolding.id) continue
             val dx = ball.x - p.x
             val dy = ball.y - p.y
             val dist = hypot(dx, dy)
@@ -369,6 +368,31 @@ class PhysicsEngine(
             }
         }
 
+        // Corpo na bola: quem não pode dominar ainda assim não é atravessado por ela
+        if (bestClaimant == null && ball.ownerId == null && ball.z < 1.8f) {
+            val bodyDist = PitchConstants.PLAYER_RADIUS + PitchConstants.BALL_PHYSICS_RADIUS
+            for (p in players) {
+                if (p.isSentOff || p.id == ball.lastTouchPlayerId || (p.stunTimer <= 0f && p.touchCooldown <= 0f)) continue
+                val dx = ball.x - p.x
+                val dy = ball.y - p.y
+                val d = hypot(dx, dy)
+                if (d >= bodyDist || d < 0.001f) continue
+                val nx = dx / d
+                val ny = dy / d
+                val vn = ball.vx * nx + ball.vy * ny
+                if (vn >= 0f) continue
+                ball.vx -= 1.4f * vn * nx
+                ball.vy -= 1.4f * vn * ny
+                ball.x = p.x + nx * bodyDist
+                ball.y = p.y + ny * bodyDist
+                ball.spin *= 0.4f
+                ball.lastTouchPlayerId = p.id
+                ball.lastTouchSide = p.side
+                onTouch(p)
+                break
+            }
+        }
+
         if (bestClaimant != null) {
             // Goalkeeper Parry vs Clean Catch on incoming fast shots
             if (bestClaimant.id != ball.ownerId && bestClaimant.role == PositionRole.GK && ballSpeed > 14f) {
@@ -380,10 +404,13 @@ class PhysicsEngine(
                     // Parry/Deflect shot wide away from goal mouth (rebound!)
                     val deflectSide = if (bestClaimant.side == TeamSide.HOME) 1f else -1f
                     val outY = if (ball.y >= 0f) 1f else -1f
-                    val parryAngle = atan2(outY * 0.85f, deflectSide * 0.55f)
-                    ball.vx = cos(parryAngle) * ballSpeed * 0.44f
-                    ball.vy = sin(parryAngle) * ballSpeed * 0.44f
-                    ball.vz = 2.6f
+                    // Rebotes variados: goleiro melhor joga a bola mais para o lado
+                    val sideways = 0.6f + gkSkill * 0.3f + random.nextFloat() * 0.3f
+                    val parryAngle = atan2(outY * sideways, deflectSide * 0.55f)
+                    val rebound = 0.36f + random.nextFloat() * 0.14f
+                    ball.vx = cos(parryAngle) * ballSpeed * rebound
+                    ball.vy = sin(parryAngle) * ballSpeed * rebound
+                    ball.vz = 1.4f + random.nextFloat() * 2.4f
                     ball.ownerId = null
                     bestClaimant.touchCooldown = 0.28f
                     ball.lastTouchPlayerId = bestClaimant.id
@@ -413,11 +440,18 @@ class PhysicsEngine(
             }
 
             if (ball.ownerId != bestClaimant.id) {
+                // Primeiro toque: amortece a bola conforme o domínio do jogador
+                val control = ((bestClaimant.profile.attributes.ballControl - 40) / 59f).coerceIn(0f, 1f)
+                val keep = 0.5f - control * 0.35f
+                ball.vx = bestClaimant.vx + (ball.vx - bestClaimant.vx) * keep
+                ball.vy = bestClaimant.vy + (ball.vy - bestClaimant.vy) * keep
+                ball.vz *= keep
+                ball.spin *= keep
                 ball.ownerId = bestClaimant.id
                 ball.lastTouchPlayerId = bestClaimant.id
                 ball.lastTouchSide = bestClaimant.side
-                ball.passInFlightFromSide = null
                 onTouch(bestClaimant)
+                ball.passInFlightFromSide = null
             }
 
             // Apply realistic dribble touch (ball stays ahead of feet, NOT glued!)
@@ -435,13 +469,16 @@ class PhysicsEngine(
         val dribbleNorm = ((carrier.profile.attributes.dribbling - 40) / 59f).coerceIn(0f, 1f)
         val carrierSpeed = hypot(carrier.vx, carrier.vy)
 
-        val nearestOpponentDist = players
-            .filter { it.side != carrier.side && !it.isSentOff }
-            .minOfOrNull { hypot(it.x - carrier.x, it.y - carrier.y) } ?: 20f
+        var nearestOpponentDist = 20f
+        for (o in players) {
+            if (o.side != carrier.side && !o.isSentOff) {
+                nearestOpponentDist = min(nearestOpponentDist, hypot(o.x - carrier.x, o.y - carrier.y))
+            }
+        }
         val pressureFactor = if (nearestOpponentDist < 2.4f && !carrier.isShielding) 1.25f else 1.0f
 
         val baseLead = if (carrier.isShielding) 0.42f else 0.58f
-        val leadDist = (baseLead + (carrierSpeed / 10f) * (0.48f - dribbleNorm * 0.18f)) * pressureFactor
+        val leadDist = (baseLead + (carrierSpeed / 12.5f) * (0.48f - dribbleNorm * 0.18f)) * pressureFactor
         val targetBallX = carrier.x + cos(carrier.facingAngle) * leadDist
         val targetBallY = carrier.y + sin(carrier.facingAngle) * leadDist
 
@@ -501,13 +538,13 @@ class PhysicsEngine(
 
         when (kickType) {
             KickType.PASS -> {
-                speed = (10.5f + clampedPower * 13.5f + passSkill * 2.5f).coerceIn(9f, 25f)
+                speed = (12.8f + clampedPower * 15f + passSkill * 2.5f).coerceIn(11f, 30f)
                 liftVz = if (dist > 24f && clampedPower > 0.65f) 4.2f else 0.55f
                 ball.passInFlightFromSide = kicker.side
                 ball.passOriginX = kicker.x
             }
             KickType.THROUGH_BALL -> {
-                speed = (13.5f + clampedPower * 13.5f).coerceIn(12f, 26f)
+                speed = (15f + clampedPower * 14f).coerceIn(13f, 28f)
                 liftVz = if (clampedPower > 0.7f) 5.5f else 1.1f
                 spin = if (dy > 0f) -1.2f else 1.2f
                 ball.passInFlightFromSide = kicker.side

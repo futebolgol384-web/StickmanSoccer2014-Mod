@@ -165,9 +165,8 @@ enum class Difficulty(val label: String, val reactionScale: Float, val accuracyS
     AMATEUR("Amador", 0.72f, 0.74f, 0.70f),
     SEMI_PRO("Semipro", 0.85f, 0.84f, 0.85f),
     PRO("Profissional", 0.98f, 0.94f, 1.0f),
-    // Higher tiers are deliberately sharper and more aggressive; lower tiers remain unchanged.
-    WORLD_CLASS("Internacional", 1.32f, 1.16f, 1.48f),
-    LEGENDARY("Lendário", 1.58f, 1.30f, 1.85f)
+    WORLD_CLASS("Internacional", 1.10f, 1.04f, 1.12f),
+    LEGENDARY("Lendário", 1.22f, 1.12f, 1.25f)
 }
 
 @JsonClass(generateAdapter = true)

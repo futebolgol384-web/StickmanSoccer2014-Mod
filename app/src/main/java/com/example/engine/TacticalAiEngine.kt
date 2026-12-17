@@ -31,6 +31,19 @@ data class AiKickCommand(
 
 class TacticalAiEngine(private val random: Random = Random.Default) {
 
+    private companion object {
+        // Índices seguem Difficulty: Amador, Semipro, Profissional, Internacional, Lendário
+        const val TEAMMATE_LEVEL = 3
+        val TACKLE_CHANCE = floatArrayOf(0.015f, 0.03f, 0.055f, 0.09f, 0.14f)
+        val MARK_GAP = floatArrayOf(3.4f, 2.8f, 2.2f, 1.7f, 1.3f)
+        // Comportamento por nível (sem mexer em atributos)
+        val REACTION = floatArrayOf(0.05f, 0.10f, 0.25f, 0.55f, 1f)      // chance por tick de decidir
+        val AIM_ERROR = floatArrayOf(3.2f, 2.2f, 1.2f, 0.5f, 0f)         // erro extra de mira (m)
+        val POSITION_ERROR = floatArrayOf(2.8f, 1.8f, 0.9f, 0.3f, 0f)    // erro de posicionamento (m)
+        val ANTICIPATION = floatArrayOf(0.05f, 0.11f, 0.18f, 0.25f, 0.32f) // leitura da bola (s)
+        val INTERCEPT_HORIZON = floatArrayOf(0.45f, 0.7f, 1.0f, 1.3f, 1.7f)
+    }
+
     /**
      * Computes tactical targets and decisions for ALL AI players on both teams,
      * strictly preventing ball-swarming and enforcing formation discipline.
@@ -47,21 +60,48 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         controlledPlayerId: String?,
         humanPressing: Boolean,
         difficulty: Difficulty,
-        pitchConfig: PitchConfig = PitchConfig()
+        pitchConfig: PitchConfig = PitchConfig(),
+        humanSide: TeamSide = TeamSide.HOME,
+        humanDoublePress: Boolean = false
     ): Map<String, AiDecision> {
         val owner = ball.ownerId?.let { id -> players.find { it.id == id } }
         val homeHasBall = owner?.side == TeamSide.HOME || (owner == null && ball.lastTouchSide == TeamSide.HOME)
         val awayHasBall = owner?.side == TeamSide.AWAY || (owner == null && ball.lastTouchSide == TeamSide.AWAY)
 
-        val homePresserId = selectPrimaryPresser(players, ball, TeamSide.HOME, controlledPlayerId, homeHasBall, pitchConfig)
-        val awayPresserId = selectPrimaryPresser(players, ball, TeamSide.AWAY, controlledPlayerId, awayHasBall, pitchConfig)
+        // Nível de cada time: o adversário segue a dificuldade; seus companheiros são sempre espertos.
+        fun levelOf(side: TeamSide) = if (side == humanSide) TEAMMATE_LEVEL else difficulty.ordinal
 
-        val homeTacticalSecondary = if ((humanPressing || homeTactics.pressStyle in listOf(TacticalPressStyle.HIGH_PRESS, TacticalPressStyle.PRESS_AFTER_LOSS)) && !homeHasBall) {
-            selectSecondaryPresser(players, ball, TeamSide.HOME, controlledPlayerId, homePresserId)
-        } else null
-        val awayTacticalSecondary = if (awayTactics.pressStyle in listOf(TacticalPressStyle.HIGH_PRESS, TacticalPressStyle.PRESS_AFTER_LOSS) && !awayHasBall) {
-            selectSecondaryPresser(players, ball, TeamSide.AWAY, controlledPlayerId, awayPresserId)
-        } else null
+        fun pressersFor(side: TeamSide, teamHasBall: Boolean, tactics: TeamTactics): Set<String> {
+            val human = side == humanSide
+            // PRESSÃO simples: só o seu jogador vai na bola, o time segura a marcação
+            if (human && humanPressing && !humanDoublePress) return emptySet()
+            val first = selectPrimaryPresser(players, ball, side, controlledPlayerId, teamHasBall, pitchConfig)
+            if (teamHasBall) return setOfNotNull(first)
+            val ownThird = if (side == TeamSide.HOME) ball.x < 0f else ball.x > 0f
+            val wantsSecond = if (human) {
+                humanDoublePress
+            } else {
+                levelOf(side) >= 3 || (levelOf(side) == 2 && ownThird) ||
+                    tactics.pressStyle in listOf(TacticalPressStyle.HIGH_PRESS, TacticalPressStyle.PRESS_AFTER_LOSS)
+            }
+            val second = if (wantsSecond) selectSecondaryPresser(players, ball, side, controlledPlayerId, first) else null
+            return setOfNotNull(first, second)
+        }
+
+        val homePressers = pressersFor(TeamSide.HOME, homeHasBall, homeTactics)
+        val awayPressers = pressersFor(TeamSide.AWAY, awayHasBall, awayTactics)
+
+        val marks = HashMap<String, SimPlayer>()
+        if (!homeHasBall) marks.putAll(assignMarks(players, ball, TeamSide.HOME, homePressers, controlledPlayerId, levelOf(TeamSide.HOME), pitchConfig))
+        if (!awayHasBall) marks.putAll(assignMarks(players, ball, TeamSide.AWAY, awayPressers, controlledPlayerId, levelOf(TeamSide.AWAY), pitchConfig))
+
+        val homeInterceptor = pickInterceptor(players, ball, TeamSide.HOME, controlledPlayerId, levelOf(TeamSide.HOME), pitchConfig)
+        val awayInterceptor = pickInterceptor(players, ball, TeamSide.AWAY, controlledPlayerId, levelOf(TeamSide.AWAY), pitchConfig)
+        // Nível alto: o 2º homem da pressão fecha o caminho do gol em vez de ir junto na bola
+        fun coverIdFor(side: TeamSide, pressers: Set<String>) =
+            if (side != humanSide && levelOf(side) >= 3) pressers.elementAtOrNull(1) else null
+        val homeCover = coverIdFor(TeamSide.HOME, homePressers)
+        val awayCover = coverIdFor(TeamSide.AWAY, awayPressers)
 
         val result = HashMap<String, AiDecision>(players.size)
 
@@ -73,13 +113,12 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
             val mentality = if (isHome) homeMentality else awayMentality
             val tactics = if (isHome) homeTactics else awayTactics
             val teamHasBall = if (isHome) homeHasBall else awayHasBall
-            val isPresser = (p.id == (if (isHome) homePresserId else awayPresserId)) ||
-                (p.id == (if (isHome) homeTacticalSecondary else awayTacticalSecondary))
+            val isPresser = p.id in (if (isHome) homePressers else awayPressers)
 
             val decision = if (p.role == PositionRole.GK) {
-                decideGoalkeeper(p, ball, players, difficulty, pitchConfig)
+                decideGoalkeeper(p, ball, players, levelOf(p.side), pitchConfig)
             } else if (owner?.id == p.id) {
-                decideBallCarrier(p, ball, players, tactics, difficulty, pitchConfig)
+                decideBallCarrier(p, ball, players, tactics, difficulty, pitchConfig, levelOf(p.side))
             } else {
                 decideOutfieldOffBall(
                     player = p,
@@ -92,10 +131,16 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                     teamHasBall = teamHasBall,
                     isPresser = isPresser,
                     difficulty = difficulty,
-                    pitchConfig = pitchConfig
+                    pitchConfig = pitchConfig,
+                    level = levelOf(p.side),
+                    markTarget = marks[p.id],
+                    intercept = (if (isHome) homeInterceptor else awayInterceptor)?.takeIf { it.first == p.id }?.second,
+                    isCover = p.id == (if (isHome) homeCover else awayCover)
                 )
             }
-            result[p.id] = decision
+            result[p.id] = if (p.role != PositionRole.GK && !isPresser && owner?.id != p.id) {
+                spread(p, decision, players, owner)
+            } else decision
         }
 
         return result
@@ -114,7 +159,7 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         pitchConfig: PitchConfig
     ): AiDecision {
         return if (ball.ownerId == player.id) {
-            decideBallCarrier(player, ball, players, tactics, difficulty, pitchConfig).copy(kick = null)
+            decideBallCarrier(player, ball, players, tactics, difficulty, pitchConfig, TEAMMATE_LEVEL).copy(kick = null)
         } else {
             val interceptX = (ball.x + ball.vx * 0.16f).coerceIn(-pitchConfig.halfLength, pitchConfig.halfLength)
             val interceptY = (ball.y + ball.vy * 0.16f).coerceIn(-pitchConfig.halfWidth, pitchConfig.halfWidth)
@@ -158,11 +203,37 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         }.minByOrNull { hypot(it.x - ball.x, it.y - ball.y) }?.id
     }
 
+    /** Um único interceptador por time: o primeiro que alcança a trajetória prevista do passe. */
+    private fun pickInterceptor(
+        players: List<SimPlayer>,
+        ball: SimBall,
+        side: TeamSide,
+        controlledPlayerId: String?,
+        level: Int,
+        pitchConfig: PitchConfig
+    ): Pair<String, Pair<Float, Float>>? {
+        if (ball.ownerId != null || ball.passInFlightFromSide == null || ball.passInFlightFromSide == side) return null
+        val drag = if (ball.z < 0.1f) pitchConfig.surfaceFriction else 0.3f
+        var t = 0.1f
+        while (t <= INTERCEPT_HORIZON[level]) {
+            val travel = (1f - exp(-drag * t)) / drag
+            val bx = (ball.x + ball.vx * travel).coerceIn(-pitchConfig.halfLength, pitchConfig.halfLength)
+            val by = (ball.y + ball.vy * travel).coerceIn(-pitchConfig.halfWidth, pitchConfig.halfWidth)
+            val who = players.firstOrNull {
+                it.side == side && !it.isSentOff && it.role != PositionRole.GK && it.id != controlledPlayerId &&
+                    hypot(it.x - bx, it.y - by) <= 9f * t + 0.8f
+            }
+            if (who != null) return who.id to (bx to by)
+            t += 0.1f
+        }
+        return null
+    }
+
     private fun decideGoalkeeper(
         gk: SimPlayer,
         ball: SimBall,
         players: List<SimPlayer>,
-        difficulty: Difficulty,
+        level: Int,
         pitchConfig: PitchConfig
     ): AiDecision {
         val ownGoalX = if (gk.side == TeamSide.HOME) -pitchConfig.halfLength else pitchConfig.halfLength
@@ -190,7 +261,11 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         val ballHeadingToGoal = (ball.vx * attackDir < -5f) && abs(ball.x - ownGoalX) < 30f
         if (ballHeadingToGoal) {
             val timeToLine = abs((ownGoalX + attackDir * 1.4f - ball.x) / ball.vx.coerceAtLeast(-40f).let { if (abs(it) < 0.1f) -0.1f else it })
-            val predictedY = (ball.y + ball.vy * timeToLine.coerceIn(0f, 1.4f)).coerceIn(-pitchConfig.halfGoalWidth - 0.4f, pitchConfig.halfGoalWidth + 0.4f)
+            val t = timeToLine.coerceIn(0f, 1.4f)
+            // Goleiros melhores leem a curva; os fracos erram o canto
+            val curve = 0.07f * ball.vx * ball.spin * t * t * (level / 4f)
+            val misread = POSITION_ERROR[level] * 0.45f * sin(((ball.lastTouchPlayerId?.hashCode() ?: 0) % 997).toFloat())
+            val predictedY = (ball.y + ball.vy * t + curve + misread).coerceIn(-pitchConfig.halfGoalWidth - 0.4f, pitchConfig.halfGoalWidth + 0.4f)
             val targetX = ownGoalX + attackDir * 1.5f
             gk.aiState = AiState.GK_POSITION
             gk.aiTargetX = targetX
@@ -202,6 +277,9 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
             if (dist > 0.6f && abs(ball.x - ownGoalX) < 16f && gk.animTimer <= 0f && abs(dy) > 1.0f) {
                 gk.animState = AnimationState.GK_DIVE
                 gk.animTimer = 0.42f
+                // Impulso do mergulho conforme o reflexo
+                val reflex = ((gk.profile.attributes.defending - 40) / 59f).coerceIn(0f, 1f)
+                gk.vy += sign(dy) * (2f + reflex * 2f + level * 0.3f)
             }
             val dirX = if (dist > 0.2f) dx / dist else 0f
             val dirY = if (dist > 0.2f) dy / dist else 0f
@@ -226,6 +304,24 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
             }
         }
 
+        // Saída do gol no um contra um: fecha o ângulo quando não há zagueiro entre o atacante e o gol
+        val carrier = ball.ownerId?.let { id -> players.find { it.id == id && it.side != gk.side } }
+        if (level >= 1 && carrier != null && hypot(carrier.x - ownGoalX, carrier.y) < 19f) {
+            val carrierDepth = (carrier.x - ownGoalX) * attackDir
+            val covered = players.any {
+                it.side == gk.side && it.role != PositionRole.GK && !it.isSentOff &&
+                    (it.x - ownGoalX) * attackDir < carrierDepth && abs(it.y - carrier.y) < 4f
+            }
+            if (!covered) {
+                val rushX = ownGoalX + (carrier.x - ownGoalX) * 0.55f
+                val rushY = carrier.y * 0.55f
+                gk.aiState = AiState.GK_SWEEP
+                gk.aiTargetX = rushX
+                gk.aiTargetY = rushY
+                return steerToTarget(gk, rushX, rushY, sprint = true, deadzone = 0.3f)
+            }
+        }
+
         // Standard angle-bisecting goal positioning
         val angleToBall = atan2(ball.y, (ball.x - ownGoalX) * attackDir)
         val guardRadius = (1.8f + ((ball.x - ownGoalX) * attackDir / pitchConfig.pitchLength) * 3.4f).coerceIn(1.5f, 5.2f)
@@ -244,7 +340,8 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         players: List<SimPlayer>,
         tactics: TeamTactics,
         difficulty: Difficulty,
-        pitchConfig: PitchConfig
+        pitchConfig: PitchConfig,
+        level: Int
     ): AiDecision {
         val attackDir = if (carrier.side == TeamSide.HOME) 1f else -1f
         val oppGoalX = if (carrier.side == TeamSide.HOME) pitchConfig.halfLength else -pitchConfig.halfLength
@@ -257,15 +354,17 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         // 1. Shoot if inside range with viable angle
         val shootMaxDist = pitchConfig.halfLength * 0.47f
         val inShootingRange = distToGoal < shootMaxDist && abs(carrier.y) < pitchConfig.halfWidth * 0.48f
-        if (inShootingRange && (distToGoal < shootMaxDist * 0.68f || random.nextFloat() < 0.22f * difficulty.reactionScale)) {
+        val reacts = random.nextFloat() < REACTION[level]
+        if (reacts && inShootingRange && (distToGoal < shootMaxDist * 0.68f || random.nextFloat() < 0.22f * difficulty.reactionScale)) {
             val aimY = if (carrier.y > 0f) -(pitchConfig.halfGoalWidth * 0.66f) else (pitchConfig.halfGoalWidth * 0.66f)
             val power = (0.62f + (distToGoal / 28f) * 0.36f).coerceIn(0.6f, 0.98f)
+            val aimNoise = (random.nextFloat() - 0.5f) * 2f * AIM_ERROR[level]
             val finesse = distToGoal in 12f..23f && carrier.profile.attributes.shooting >= 74
             return AiDecision(
                 moveX = 0f,
                 moveY = 0f,
                 sprint = false,
-                kick = AiKickCommand(KickType.SHOT, oppGoalX, aimY, power, finesse)
+                kick = AiKickCommand(KickType.SHOT, oppGoalX, aimY + aimNoise, power, finesse)
             )
         }
 
@@ -290,15 +389,17 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
             TacticalBuildUp.LONG_BALL -> 0.055f
             TacticalBuildUp.BALANCED -> 0.045f
         }
-        val wantsPass = underPressure || random.nextFloat() < (buildUpPassRate * difficulty.reactionScale)
+        val wantsPass = (underPressure && reacts) || random.nextFloat() < (buildUpPassRate * difficulty.reactionScale)
         if (wantsPass) {
-            val bestPassTarget = findBestPassOption(carrier, teammates, opponents, attackDir, tactics.buildUp)
+            val bestPassTarget = findBestPassOption(carrier, teammates, opponents, attackDir, tactics.buildUp, level)
             if (bestPassTarget != null) {
                 val dist = hypot(bestPassTarget.x - carrier.x, bestPassTarget.y - carrier.y)
                 val isThrough = (bestPassTarget.aiState == AiState.MAKE_RUN || tactics.buildUp == TacticalBuildUp.FAST_COUNTER) &&
                     (bestPassTarget.x - carrier.x) * attackDir > 6f
-                val leadX = bestPassTarget.x + bestPassTarget.vx * 0.35f + (if (isThrough) attackDir * 4.5f else 0f)
-                val leadY = bestPassTarget.y + bestPassTarget.vy * 0.35f
+                val flight = (dist / 22f).coerceIn(0.2f, 0.9f) * (0.4f + level * 0.15f)
+                val error = (random.nextFloat() - 0.5f) * 2f * AIM_ERROR[level]
+                val leadX = bestPassTarget.x + bestPassTarget.vx * flight + (if (isThrough) attackDir * 4.5f else 0f)
+                val leadY = bestPassTarget.y + bestPassTarget.vy * flight + error
                 val power = ((dist / 32f) + 0.24f).coerceIn(0.28f, 0.92f)
                 return AiDecision(
                     0f, 0f, false,
@@ -335,7 +436,7 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         return AiDecision(
             moveX = steerX / sMag,
             moveY = steerY / sMag,
-            sprint = nearestOppDist > 4.5f && carrier.stamina > 25f
+            sprint = nearestOppDist > 4.5f - difficulty.ordinal * 0.5f
         )
     }
 
@@ -350,7 +451,11 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         teamHasBall: Boolean,
         isPresser: Boolean,
         difficulty: Difficulty,
-        pitchConfig: PitchConfig
+        pitchConfig: PitchConfig,
+        level: Int,
+        markTarget: SimPlayer?,
+        intercept: Pair<Float, Float>?,
+        isCover: Boolean
     ): AiDecision {
         val attackDir = if (player.side == TeamSide.HOME) 1f else -1f
         val ownGoalX = if (player.side == TeamSide.HOME) -pitchConfig.halfLength else pitchConfig.halfLength
@@ -393,38 +498,44 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
 
         // OUT OF POSSESSION
         if (!teamHasBall) {
+            if (isCover && hypot(ball.x - player.x, ball.y - player.y) > 4f) {
+                val gx = ownGoalX - ball.x
+                val gy = -ball.y
+                val gd = hypot(gx, gy).coerceAtLeast(1f)
+                val coverX = ball.x + gx / gd * 4.5f
+                val coverY = ball.y + gy / gd * 4.5f
+                player.aiState = AiState.COVER_SPACE
+                player.aiTargetX = coverX
+                player.aiTargetY = coverY
+                return steerToTarget(player, coverX, coverY, sprint = true, deadzone = 0.35f)
+            }
+
             if (isPresser) {
                 player.aiState = AiState.PRESS_BALL
-                val interceptX = (ball.x + ball.vx * 0.16f).coerceIn(-pitchConfig.halfLength, pitchConfig.halfLength)
-                val interceptY = (ball.y + ball.vy * 0.16f).coerceIn(-pitchConfig.halfWidth, pitchConfig.halfWidth)
+                val interceptX = (ball.x + ball.vx * ANTICIPATION[level]).coerceIn(-pitchConfig.halfLength, pitchConfig.halfLength)
+                val interceptY = (ball.y + ball.vy * ANTICIPATION[level]).coerceIn(-pitchConfig.halfWidth, pitchConfig.halfWidth)
                 player.aiTargetX = interceptX
                 player.aiTargetY = interceptY
 
                 val distToBall = hypot(ball.x - player.x, ball.y - player.y)
-                val hardDifficultyBonus = (difficulty.pressScale - 1.0f).coerceAtLeast(0f)
-                val tackleDistance = 1.65f + hardDifficultyBonus * 0.18f
-                val tackleTrigger = owner != null && distToBall < tackleDistance && player.tackleCooldown <= 0f &&
-                    random.nextFloat() < 0.14f * difficulty.pressScale
-                val slideTrigger = owner != null && distToBall in 1.7f..2.6f && player.tackleCooldown <= 0f &&
-                    random.nextFloat() < 0.015f * difficulty.pressScale
+                val tackleTrigger = owner != null && distToBall < 1.45f && player.tackleCooldown <= 0f &&
+                    random.nextFloat() < TACKLE_CHANCE[level]
+                // Carrinho só em nível alto, para não entregar pênalti à toa
+                val inOwnBox = abs(player.y) <= pitchConfig.halfPenaltyAreaWidth &&
+                    abs(player.x - ownGoalX) <= pitchConfig.penaltyAreaLength
+                val slideTrigger = !inOwnBox && level >= 2 && owner != null && distToBall in 1.6f..1.9f &&
+                    player.tackleCooldown <= 0f && random.nextFloat() < 0.004f * level
 
                 val steer = steerToTarget(player, interceptX, interceptY, sprint = distToBall > 3.5f, deadzone = 0.2f)
                 return steer.copy(attemptTackle = tackleTrigger, attemptSlide = slideTrigger)
             }
 
             // Pass-line interception (CGGame::StickOnUserPassline / Intercept)
-            if (ball.ownerId == null && ball.passInFlightFromSide != null && ball.passInFlightFromSide != player.side) {
-                val predictionTime = 0.35f + (difficulty.reactionScale - 0.85f).coerceAtLeast(0f) * 0.10f
-                val futureX = (ball.x + ball.vx * predictionTime).coerceIn(-pitchConfig.halfLength, pitchConfig.halfLength)
-                val futureY = (ball.y + ball.vy * predictionTime).coerceIn(-pitchConfig.halfWidth, pitchConfig.halfWidth)
-                val dFuture = hypot(futureX - player.x, futureY - player.y)
-                val interceptionRange = 9.5f + (difficulty.reactionScale - 0.85f).coerceAtLeast(0f) * 4.0f
-                if (dFuture < interceptionRange && difficulty.reactionScale >= 0.85f) {
-                    player.aiState = AiState.INTERCEPT
-                    player.aiTargetX = futureX
-                    player.aiTargetY = futureY
-                    return steerToTarget(player, futureX, futureY, sprint = true, deadzone = 0.2f)
-                }
+            if (intercept != null) {
+                player.aiState = AiState.INTERCEPT
+                player.aiTargetX = intercept.first
+                player.aiTargetY = intercept.second
+                return steerToTarget(player, intercept.first, intercept.second, sprint = true, deadzone = 0.2f)
             }
 
             // Shot-blocking line protection: if opponent carrier is in shooting range, closest CB/CDM steps onto shot lane
@@ -440,18 +551,24 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                 }
             }
 
-            // Defenders mark dangerous opponents inside defensive zone or hold compact line
-            if (player.role.line == LineGroup.DEFENSE || player.role == PositionRole.CDM) {
-                val nearbyAttacker = players.filter { it.side != player.side && !it.isSentOff && it.role != PositionRole.GK }
-                    .minByOrNull { hypot(it.x - anchorX, it.y - anchorY) }
-                if (nearbyAttacker != null && hypot(nearbyAttacker.x - anchorX, nearbyAttacker.y - anchorY) < 9.5f) {
-                    val markX = nearbyAttacker.x - attackDir * 2.2f
-                    val markY = nearbyAttacker.y * 0.92f
-                    player.aiState = AiState.MARK_OPPONENT
-                    player.aiTargetX = markX
-                    player.aiTargetY = markY
-                    return steerToTarget(player, markX, markY, sprint = hypot(markX - player.x, markY - player.y) > 6f)
-                }
+            // Marcação individual: fica entre o adversário e o gol
+            if (markTarget != null) {
+                val lead = 0.08f * level
+                val oppX = markTarget.x + markTarget.vx * lead
+                val oppY = markTarget.y + markTarget.vy * lead
+                val gx = ownGoalX - oppX
+                val gy = -oppY
+                val gd = hypot(gx, gy).coerceAtLeast(1f)
+                val gap = MARK_GAP[level]
+                val wobble = POSITION_ERROR[level] * sin(ball.rollAngle * 0.05f + player.slotIndex * 1.9f)
+                var markX = oppX + gx / gd * gap + wobble
+                val markY = oppY + gy / gd * gap - wobble * 0.7f
+                // Zagueiro não abandona a linha para perseguir o atacante
+                if (player.role == PositionRole.CB) markX = markX.coerceIn(anchorX - 11f, anchorX + 11f)
+                player.aiState = AiState.MARK_OPPONENT
+                player.aiTargetX = markX
+                player.aiTargetY = markY
+                return steerToTarget(player, markX, markY, sprint = hypot(markX - player.x, markY - player.y) > 5f - level, deadzone = 0.35f)
             }
 
             player.aiState = AiState.COVER_SPACE
@@ -496,10 +613,11 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                     player.aiTargetY = runY
                     return steerToTarget(player, runX, runY, sprint = true)
                 }
+                val (openX, openY) = findSpace(player, anchorX, anchorY, owner, players, level, pitchConfig)
                 player.aiState = AiState.SUPPORT_ATTACK
-                player.aiTargetX = anchorX
-                player.aiTargetY = anchorY
-                return steerToTarget(player, anchorX, anchorY, sprint = false)
+                player.aiTargetX = openX
+                player.aiTargetY = openY
+                return steerToTarget(player, openX, openY, sprint = false)
             }
             player.role in listOf(PositionRole.LB, PositionRole.RB) && instruction != IndividualInstruction.STAY_BACK -> {
                 val sameFlank = (player.y * ball.y > 0f) && (ball.x * attackDir > -5f)
@@ -518,10 +636,11 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
                 val maxMidY = pitchConfig.halfWidth - 4f
                 val triX = (anchorX * 0.55f + (ball.x + attackDir * 6f) * 0.45f).coerceIn(-maxMidX, maxMidX)
                 val triY = (anchorY * 0.65f + (ball.y + (if (anchorY > ball.y) supportSpread else -supportSpread)) * 0.35f).coerceIn(-maxMidY, maxMidY)
+                val (openX, openY) = findSpace(player, triX, triY, owner, players, level, pitchConfig)
                 player.aiState = AiState.SUPPORT_ATTACK
-                player.aiTargetX = triX
-                player.aiTargetY = triY
-                return steerToTarget(player, triX, triY, sprint = false)
+                player.aiTargetX = openX
+                player.aiTargetY = openY
+                return steerToTarget(player, openX, openY, sprint = false)
             }
             else -> {
                 // StickOnUserPassline avoidance: step out of direct carrier-to-goal shadow to offer clean triangle
@@ -540,12 +659,89 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
         }
     }
 
+    /** Afasta quem não está pressionando de companheiros colados e do próprio dono da bola. */
+    private fun spread(p: SimPlayer, d: AiDecision, players: List<SimPlayer>, owner: SimPlayer?): AiDecision {
+        var x = d.moveX
+        var y = d.moveY
+        for (m in players) {
+            if (m.id == p.id || m.side != p.side || m.isSentOff) continue
+            val radius = if (m.id == owner?.id) 7f else 4f
+            val dx = p.x - m.x
+            val dy = p.y - m.y
+            val dist = hypot(dx, dy)
+            if (dist < radius && dist > 0.1f) {
+                val push = (radius - dist) / radius * 1.2f
+                x += dx / dist * push
+                y += dy / dist * push
+            }
+        }
+        val mag = hypot(x, y)
+        return if (mag > 1f) d.copy(moveX = x / mag, moveY = y / mag) else d.copy(moveX = x, moveY = y)
+    }
+
+    /** Cada marcador pega um adversário diferente, começando pelos mais perigosos. */
+    private fun assignMarks(
+        players: List<SimPlayer>,
+        ball: SimBall,
+        side: TeamSide,
+        pressers: Set<String>,
+        controlledPlayerId: String?,
+        level: Int,
+        pitchConfig: PitchConfig
+    ): Map<String, SimPlayer> {
+        val ownGoalX = if (side == TeamSide.HOME) -pitchConfig.halfLength else pitchConfig.halfLength
+        val free = players.filter {
+            it.side == side && !it.isSentOff && it.id != controlledPlayerId && it.id !in pressers &&
+                (it.role.line == LineGroup.DEFENSE || it.role == PositionRole.CDM ||
+                    (level >= 2 && it.role.line == LineGroup.MIDFIELD))
+        }.toMutableList()
+        val threats = players.filter {
+            it.side != side && !it.isSentOff && it.role != PositionRole.GK && it.id != ball.ownerId &&
+                abs(it.x - ownGoalX) < pitchConfig.pitchLength * 0.65f
+        }.sortedBy { hypot(it.x - ownGoalX, it.y) }
+
+        val result = HashMap<String, SimPlayer>()
+        for (opp in threats) {
+            val marker = free.minByOrNull { hypot(it.x - opp.x, it.y - opp.y) } ?: break
+            if (hypot(marker.x - opp.x, marker.y - opp.y) > 16f + level * 2f) continue
+            result[marker.id] = opp
+            free.remove(marker)
+        }
+        return result
+    }
+
+    /** Sem a bola: se estiver marcado ou com a linha de passe fechada, procura um espaço livre perto. */
+    private fun findSpace(
+        player: SimPlayer,
+        x: Float,
+        y: Float,
+        owner: SimPlayer?,
+        players: List<SimPlayer>,
+        level: Int,
+        pitchConfig: PitchConfig
+    ): Pair<Float, Float> {
+        if (owner == null || level < 1) return x to y
+        val opponents = players.filter { it.side != player.side && !it.isSentOff }
+        fun open(px: Float, py: Float) = min(
+            opponents.minOfOrNull { hypot(it.x - px, it.y - py) } ?: 10f,
+            (opponents.minOfOrNull { pointToSegmentDistance(it.x, it.y, owner.x, owner.y, px, py) } ?: 10f) * 2f
+        )
+        if (open(x, y) > 4f) return x to y
+        val maxX = pitchConfig.halfLength - 3f
+        val maxY = pitchConfig.halfWidth - 3f
+        val wide = if (level >= 3) listOf(0f to 8f, 0f to -8f, 7f to 0f) else emptyList()
+        return (listOf(0f to 5f, 0f to -5f, 4f to 3f, 4f to -3f, -4f to 0f) + wide)
+            .map { (dx, dy) -> (x + dx).coerceIn(-maxX, maxX) to (y + dy).coerceIn(-maxY, maxY) }
+            .maxByOrNull { open(it.first, it.second) } ?: (x to y)
+    }
+
     private fun findBestPassOption(
         carrier: SimPlayer,
         teammates: List<SimPlayer>,
         opponents: List<SimPlayer>,
         attackDir: Float,
-        buildUp: TacticalBuildUp = TacticalBuildUp.BALANCED
+        buildUp: TacticalBuildUp = TacticalBuildUp.BALANCED,
+        level: Int = TEAMMATE_LEVEL
     ): SimPlayer? {
         var best: SimPlayer? = null
         var bestScore = Float.NEGATIVE_INFINITY
@@ -557,7 +753,7 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
             val laneClearance = opponents.minOfOrNull { opp ->
                 pointToSegmentDistance(opp.x, opp.y, carrier.x, carrier.y, t.x, t.y)
             } ?: 10f
-            if (laneClearance < 1.35f && buildUp != TacticalBuildUp.LONG_BALL) continue
+            if (laneClearance < 0.6f + level * 0.3f && buildUp != TacticalBuildUp.LONG_BALL) continue
 
             val forwardGain = (t.x - carrier.x) * attackDir
             val spaceAroundTarget = opponents.minOfOrNull { hypot(it.x - t.x, it.y - t.y) } ?: 12f
@@ -607,7 +803,7 @@ class TacticalAiEngine(private val random: Random = Random.Default) {
             return AiDecision(0f, 0f, false)
         }
         val scale = (dist / 2.2f).coerceIn(0.35f, 1.0f)
-        return AiDecision((dx / dist) * scale, (dy / dist) * scale, sprint && player.stamina > 18f)
+        return AiDecision((dx / dist) * scale, (dy / dist) * scale, sprint)
     }
 
     private fun pointToSegmentDistance(

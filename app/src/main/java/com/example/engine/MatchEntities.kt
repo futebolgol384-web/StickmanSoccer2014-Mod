@@ -74,8 +74,6 @@ data class InputState(
     val moveY: Float = 0f,       // -1..1
     val sprint: Boolean = false,
     val press: Boolean = false,
-    val doublePress: Boolean = false,
-    val feint: Boolean = false,
     val skillDribble: Boolean = false,
     val activeChargeRatio: Float = 0f,
     // Action charges (0f = idle, >0f = holding button, triggered on release)

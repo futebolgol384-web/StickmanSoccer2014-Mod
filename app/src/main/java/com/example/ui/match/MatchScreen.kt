@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.VnxAudioEngine
+import com.example.audio.VnxNarrator
 import com.example.engine.*
 import com.example.model.*
 import com.example.ui.theme.*
@@ -71,6 +72,10 @@ fun MatchScreen(
     var isPaused by remember { mutableStateOf(false) }
     var showTacticsSubDialog by remember { mutableStateOf(false) }
 
+    val narrator = remember(controller) { VnxNarrator(context) }
+    var showNarrator by remember { mutableStateOf(false) }
+    DisposableEffect(narrator) { onDispose { narrator.release() } }
+
     BackHandler {
         audioEngine?.playCue(SoundCue.CLICK)
         isPaused = !isPaused
@@ -86,6 +91,7 @@ fun MatchScreen(
                 lastFrameNs = frameNs
                 val nextSnap = controller.step(dt, inputState)
                 snapshot = nextSnap
+                narrator.onSnapshot(nextSnap)
                 nextSnap.soundCues.forEach { cue ->
                     audioEngine?.playCue(cue)
                 }
@@ -190,6 +196,27 @@ fun MatchScreen(
                         )
                     }
                 }
+            }
+        }
+
+        if (!isPaused && snapshot.phase != MatchPhase.FULLTIME) {
+            TextButton(
+                onClick = { showNarrator = !showNarrator },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 62.dp, end = 12.dp)
+                    .background(Color(0xCC0F172A), CircleShape)
+                    .testTag("narrator_button")
+            ) { Text(if (showNarrator) "✕" else "🎙", color = Color.White) }
+            if (showNarrator) {
+                NarratorPanel(
+                    narrator,
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(top = 56.dp)
+                )
             }
         }
 

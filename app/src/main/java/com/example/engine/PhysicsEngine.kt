@@ -59,30 +59,44 @@ class PhysicsEngine(
         val normY = if (mag > 0.05f) desiredDirY / mag else 0f
         val inputStrength = mag.coerceIn(0f, 1f)
 
-        val paceNorm = (player.profile.attributes.pace - 40) / 59f
-        val accelNorm = (player.profile.attributes.acceleration - 40) / 59f
+        // Attributes are clamped so custom/editor-created players cannot produce
+        // impossible movement values outside the normal 40..99 rating range.
+        val paceNorm = ((player.profile.attributes.pace - 40) / 59f).coerceIn(0f, 1f)
+        val accelNorm = ((player.profile.attributes.acceleration - 40) / 59f).coerceIn(0f, 1f)
 
-        // +20% de velocidade; com a bola o jogador é um pouco mais lento (drible reduz a perda)
+        // Hybrid arcade/simulation movement: quick enough for mobile controls,
+        // but carrying the ball still has a meaningful pace cost.
         val dribbleNorm = ((player.profile.attributes.dribbling - 40) / 59f).coerceIn(0f, 1f)
-        val ballFactor = if (hasBall) 0.88f + dribbleNorm * 0.07f else 1f
-        val baseWalkSpeed = (6.6f + paceNorm * 1.92f) * speedScale * ballFactor
-        val maxSprintSpeed = (10.56f + paceNorm * 2.88f) * speedScale * ballFactor
+        val ballFactor = if (hasBall) 0.86f + dribbleNorm * 0.09f else 1f
+        val baseWalkSpeed = (6.4f + paceNorm * 2.0f) * speedScale * ballFactor
+        val maxSprintSpeed = (10.2f + paceNorm * 3.0f) * speedScale * ballFactor
         val canSprint = wantsSprint && inputStrength > 0.25f
 
-        val dribblePenalty = if (player.animState == AnimationState.KICK) 0.85f else 1.0f
-        val skillBoost = if (player.skillBurstTimer > 0f) 1.18f else 1.0f
-        val targetMaxSpeed = (if (canSprint) maxSprintSpeed else baseWalkSpeed) * dribblePenalty * skillBoost * inputStrength
+        val dribblePenalty = if (player.animState == AnimationState.KICK) 0.84f else 1.0f
+        val skillBoost = if (player.skillBurstTimer > 0f) 1.16f else 1.0f
+        val requestedSpeed = (if (canSprint) maxSprintSpeed else baseWalkSpeed) * dribblePenalty * skillBoost * inputStrength
 
         player.stamina = 100f
 
-        // Aceleração progressiva, freada forte e curva com pouco deslizamento lateral
+        // Preserve momentum on gentle turns, but bleed a little speed on sharp
+        // direction changes. This avoids the skating/instant-180° effect common
+        // in lightweight football games while keeping joystick response snappy.
         if (inputStrength > 0.05f) {
+            val currentSpeed = hypot(player.vx, player.vy)
+            val directionDot = if (currentSpeed > 0.15f) {
+                ((player.vx / currentSpeed) * normX + (player.vy / currentSpeed) * normY).coerceIn(-1f, 1f)
+            } else 1f
+            val turnSharpness = ((1f - directionDot) * 0.5f).coerceIn(0f, 1f)
+            val turnFactor = 1f - turnSharpness * (if (hasBall) 0.22f else 0.14f)
+            val targetMaxSpeed = requestedSpeed * turnFactor
+
             val along = player.vx * normX + player.vy * normY
             val sideX = player.vx - along * normX
             val sideY = player.vy - along * normY
-            val alongRate = if (along < 0f || along > targetMaxSpeed) 17f else 11f + accelNorm * 9f
+            val reversing = along < -0.15f
+            val alongRate = if (reversing || along > targetMaxSpeed) 18f else 12f + accelNorm * 9f
             val newAlong = along + (targetMaxSpeed - along) * (1f - exp(-alongRate * dt))
-            val grip = exp(-(14f + accelNorm * 8f - (if (hasBall) 2f else 0f)) * dt)
+            val grip = exp(-(15f + accelNorm * 7f - (if (hasBall) 2f else 0f)) * dt)
             player.vx = normX * newAlong + sideX * grip
             player.vy = normY * newAlong + sideY * grip
         } else {
